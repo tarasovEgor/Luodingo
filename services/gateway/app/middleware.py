@@ -9,8 +9,8 @@ from app.rate_limit import check_rate_limit
 from app.proxy import forward_request
 
 
-# these paths are public — no token required
-PUBLIC_PATHS = {"/auth/register", "/auth/login"}
+PUBLIC_PATHS = {"/auth/register", "/auth/login", "/auth/refresh"}
+
 
 class GatewayMiddleware(BaseHTTPMiddleware):
     """
@@ -21,10 +21,8 @@ class GatewayMiddleware(BaseHTTPMiddleware):
     4. Header injection — add X-User-Id so downstream services know who's asking
     5. Forwarding — hand off to proxy.py
     """
-    
+
     async def dispatch(self, request: Request, call_next):
-        # read shared resources from app.state at request time,
-        # not at middleware construction time
         http_client = request.app.state.http_client
         redis = request.app.state.redis
 
@@ -47,6 +45,8 @@ class GatewayMiddleware(BaseHTTPMiddleware):
             )
 
         # --- step 3: token validation ---
+        extra_headers = {}
+
         if request.url.path not in PUBLIC_PATHS:
             auth_header = request.headers.get("authorization")
             if not auth_header or not auth_header.startswith("Bearer "):
@@ -74,12 +74,7 @@ class GatewayMiddleware(BaseHTTPMiddleware):
 
             # --- step 4: inject X-User-Id ---
             user_id = verify_response.json().get("user_id")
-            headers = dict(request.headers)
-            headers["x-user-id"] = user_id
-            request.scope["headers"] = [
-                (k.lower().encode(), v.encode())
-                for k, v in headers.items()
-            ]
+            extra_headers["x-user-id"] = user_id
 
         # --- step 5: forward ---
-        return await forward_request(request, target_url, http_client)
+        return await forward_request(request, target_url, http_client, extra_headers=extra_headers)
